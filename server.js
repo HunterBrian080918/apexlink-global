@@ -112,6 +112,7 @@ const publicRoot = path.join(root, "public");
 const port = Number.parseInt(process.env.PORT || "8000", 10);
 const isProduction = String(process.env.NODE_ENV || "").trim().toLowerCase() === "production";
 const configuredPublicSiteUrl = String(process.env.PUBLIC_SITE_URL || process.env.SITE_URL || "").trim().replace(/\/+$/, "");
+const primarySeoOrigin = "https://avelixlink.com";
 const pidFile = path.join(root, ".server.pid");
 const defaultDataFile = path.join(root, "data", "default-data.json");
 const uploadLogFile = path.join(root, "logs", "media-upload.log");
@@ -119,6 +120,24 @@ const adminSessionCookieName = "northstar_admin_session";
 const adminSessionMaxAgeSeconds = 60 * 60 * 24 * 7;
 const orderAccessHeaderName = "x-order-access-token";
 const redirectMap = {
+  "/index.html": "/",
+  "/about.html": "/about",
+  "/products.html": "/products",
+  "/workspace-finder.html": "/workspace-finder",
+  "/contact.html": "/contact",
+  "/support.html": "/support",
+  "/results.html": "/results",
+  "/detail.html": "/detail",
+  "/checkout.html": "/checkout",
+  "/payment.html": "/payment",
+  "/privacy.html": "/privacy",
+  "/terms.html": "/terms",
+  "/shipping-policy": "/shipping",
+  "/shipping-policy.html": "/shipping",
+  "/shipping.html": "/shipping",
+  "/returns-refunds": "/refund",
+  "/returns-refunds.html": "/refund",
+  "/refund.html": "/refund",
   "/collections": "/products",
   "/collections.html": "/products",
   "/ai-match": "/workspace-finder",
@@ -881,13 +900,13 @@ const getRequestOrigin = (request) => {
 const getSeoCanonicalBaseUrl = (siteConfig, request) => {
   const configuredBaseUrl = String(siteConfig?.website?.seo?.canonicalBaseUrl || "").trim();
   try {
-    const parsed = new URL(configuredBaseUrl || getRequestOrigin(request));
-    if (!["http:", "https:"].includes(parsed.protocol)) {
-      return getRequestOrigin(request);
+    const parsed = new URL(configuredBaseUrl || primarySeoOrigin);
+    if (parsed.hostname.toLowerCase() !== "avelixlink.com") {
+      return primarySeoOrigin;
     }
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+    return primarySeoOrigin;
   } catch (error) {
-    return getRequestOrigin(request);
+    return primarySeoOrigin;
   }
 };
 
@@ -898,6 +917,29 @@ const isPublishedProductForSitemap = (product) =>
   sitemapPublishedProductStatuses.has(String(product?.status || "").trim().toLowerCase());
 
 const getProductDetailPath = (product) => `/detail?id=${encodeURIComponent(String(product?.id || "").trim())}`;
+
+const buildStaticSitemapXml = (request, canonicalBaseUrl = primarySeoOrigin) => {
+  const today = formatSitemapDate();
+  const staticEntries = sitemapStaticRoutes.map(
+    ({ path: routePath, changefreq, priority }) => `  <url>
+    <loc>${escapeXml(buildAbsolutePublicUrl(request, routePath, canonicalBaseUrl))}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>${changefreq}</changefreq>
+    <priority>${priority}</priority>
+  </url>`
+  );
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${staticEntries.join("\n")}
+</urlset>`;
+};
+
+let lastKnownSitemapXml = "";
+let lastKnownRobotsSeo = {
+  canonicalBaseUrl: primarySeoOrigin,
+  allowIndexing: true,
+};
 
 const buildSitemapXml = async (request) => {
   const today = formatSitemapDate();
@@ -912,8 +954,16 @@ const buildSitemapXml = async (request) => {
   </url>`
   );
 
+  const seenProductIds = new Set();
   const productEntries = products
-    .filter((product) => isPublishedProductForSitemap(product) && String(product?.id || "").trim())
+    .filter((product) => {
+      const productId = String(product?.id || "").trim();
+      if (!isPublishedProductForSitemap(product) || !productId || seenProductIds.has(productId)) {
+        return false;
+      }
+      seenProductIds.add(productId);
+      return true;
+    })
     .map((product) => `  <url>
     <loc>${escapeXml(buildAbsolutePublicUrl(request, getProductDetailPath(product), canonicalBaseUrl))}</loc>
     <lastmod>${formatSitemapDate(product.updatedAt || product.createdAt)}</lastmod>
@@ -930,25 +980,35 @@ ${[...staticEntries, ...productEntries].join("\n")}
 const sendSitemapXml = async (request, response) => {
   try {
     const xml = await buildSitemapXml(request);
+    lastKnownSitemapXml = xml;
     send(response, 200, xml, "application/xml; charset=utf-8");
   } catch (error) {
     console.error("[seo] sitemap generation failed:", error);
-    send(response, 500, "Unable to generate sitemap.xml");
+    const fallbackXml = lastKnownSitemapXml || buildStaticSitemapXml(request);
+    send(response, 200, fallbackXml, "application/xml; charset=utf-8");
   }
 };
 
 const sendRobotsTxt = async (request, response) => {
+  let seo = lastKnownRobotsSeo;
   try {
     const siteConfig = await getSupabaseSiteConfig();
-    const seo = siteConfig?.website?.seo || {};
-    const canonicalBaseUrl = getSeoCanonicalBaseUrl(siteConfig, request);
-    const body = seo.allowIndexing === false
-      ? `User-agent: *
+    seo = {
+      canonicalBaseUrl: getSeoCanonicalBaseUrl(siteConfig, request),
+      allowIndexing: siteConfig?.website?.seo?.allowIndexing !== false,
+    };
+    lastKnownRobotsSeo = seo;
+  } catch (error) {
+    console.error("[seo] robots generation failed:", error);
+  }
+
+  const body = seo.allowIndexing === false
+    ? `User-agent: *
 Disallow: /
 
-Sitemap: ${buildAbsolutePublicUrl(request, "/sitemap.xml", canonicalBaseUrl)}
+Sitemap: ${buildAbsolutePublicUrl(request, "/sitemap.xml", seo.canonicalBaseUrl)}
 `
-      : `User-agent: *
+    : `User-agent: *
 Allow: /
 
 Disallow: /admin
@@ -956,13 +1016,143 @@ Disallow: /api
 Disallow: /data
 Disallow: /scripts
 
-Sitemap: ${buildAbsolutePublicUrl(request, "/sitemap.xml", canonicalBaseUrl)}
+Sitemap: ${buildAbsolutePublicUrl(request, "/sitemap.xml", seo.canonicalBaseUrl)}
 `;
-    send(response, 200, body, "text/plain; charset=utf-8");
-  } catch (error) {
-    console.error("[seo] robots generation failed:", error);
-    send(response, 500, "Unable to generate robots.txt", "text/plain; charset=utf-8");
+  send(response, 200, body, "text/plain; charset=utf-8");
+};
+
+const getProductSeoTitle = (product, brandName) =>
+  String(product?.seoTitle || "").trim() || `${String(product?.name || "Product").trim()} Supplier | ${brandName}`;
+
+const getProductSeoDescription = (product, brandName) => {
+  const configuredDescription = String(product?.metaDescription || "").trim();
+  if (configuredDescription) {
+    return configuredDescription;
   }
+
+  const productName = String(product?.name || "workspace products").trim();
+  const category = String(product?.category || "workspace products").trim().toLowerCase();
+  return `${brandName} provides ${productName} and related ${category} for global buyers, wholesale sourcing, and OEM workspace supply.`;
+};
+
+const getProductKeywordContent = (product) =>
+  [
+    ...(Array.isArray(product?.keywords) ? product.keywords : []),
+    ...(Array.isArray(product?.tags) ? product.tags : []),
+    ...(Array.isArray(product?.functions) ? product.functions : []),
+    product?.category || "",
+    product?.name || "",
+  ]
+    .map((value) => String(value || "").trim())
+    .filter(Boolean)
+    .filter((value, index, values) => values.indexOf(value) === index)
+    .join(", ");
+
+const buildProductDetailHtml = (product, siteConfig, request) => {
+  const template = fs.readFileSync(path.join(publicRoot, "detail.html"), "utf8");
+  const seo = siteConfig?.website?.seo || {};
+  const brandName = String(siteConfig?.website?.brand?.name || "AvelixLink").trim() || "AvelixLink";
+  const canonicalBaseUrl = getSeoCanonicalBaseUrl(siteConfig, request);
+  const canonicalUrl = buildAbsolutePublicUrl(request, getProductDetailPath(product), canonicalBaseUrl);
+  const seoTitle = getProductSeoTitle(product, brandName);
+  const seoDescription = getProductSeoDescription(product, brandName);
+  const seoKeywords = getProductKeywordContent(product);
+  const rawImage = String(product?.image || seo.ogImage || "").trim();
+  let imageUrl = "";
+  if (rawImage) {
+    try {
+      imageUrl = new URL(rawImage, `${canonicalBaseUrl}/`).toString();
+    } catch (error) {
+      imageUrl = "";
+    }
+  }
+
+  const productSchema = JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "Product",
+    name: String(product?.name || "").trim(),
+    description: seoDescription,
+    image: imageUrl ? [imageUrl] : [],
+    brand: {
+      "@type": "Brand",
+      name: brandName,
+    },
+    category: String(product?.category || "").trim() || undefined,
+    url: canonicalUrl,
+  }).replace(/</g, "\\u003c");
+
+  let html = template
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeXml(seoTitle)}</title>`)
+    .replace(
+      /<meta\s+name="description"[\s\S]*?>/i,
+      `<meta name="description" content="${escapeXml(seoDescription)}">`
+    )
+    .replace(
+      /<meta\s+name="keywords"[\s\S]*?>/i,
+      `<meta name="keywords" content="${escapeXml(seoKeywords)}">`
+    )
+    .replace(
+      /<link\s+rel="canonical"[^>]*>/i,
+      `<link rel="canonical" href="${escapeXml(canonicalUrl)}">`
+    )
+    .replace(
+      /<script\s+type="application\/ld\+json"\s+id="product-schema"><\/script>/i,
+      `<script type="application/ld+json" id="product-schema">${productSchema}</script>`
+    );
+
+  const socialTags = [
+    '<meta name="robots" content="index,follow">',
+    `<meta property="og:title" content="${escapeXml(seoTitle)}">`,
+    `<meta property="og:description" content="${escapeXml(seoDescription)}">`,
+    `<meta property="og:url" content="${escapeXml(canonicalUrl)}">`,
+    '<meta property="og:type" content="product">',
+    imageUrl ? `<meta property="og:image" content="${escapeXml(imageUrl)}">` : "",
+  ].filter(Boolean).join("\n  ");
+
+  html = html.replace(
+    /(<link\s+rel="canonical"[^>]*>)/i,
+    `$1\n  ${socialTags}`
+  );
+  return html;
+};
+
+const sendProductDetailPage = async (request, response, requestUrl) => {
+  const productId = String(requestUrl.searchParams.get("id") || "").trim();
+  if (!productId) {
+    send(response, 404, "404 Product Not Found", "text/plain; charset=utf-8", {
+      "X-Robots-Tag": "noindex",
+    });
+    return;
+  }
+
+  let product;
+  try {
+    product = await getSupabaseProductById(productId);
+  } catch (error) {
+    console.error("[seo] product page lookup failed:", error);
+    send(response, 503, "Product page temporarily unavailable", "text/plain; charset=utf-8", {
+      "Retry-After": "300",
+      "X-Robots-Tag": "noindex",
+    });
+    return;
+  }
+
+  if (!product || !isPublishedProductForSitemap(product)) {
+    send(response, 404, "404 Product Not Found", "text/plain; charset=utf-8", {
+      "X-Robots-Tag": "noindex",
+    });
+    return;
+  }
+
+  let siteConfig = null;
+  try {
+    siteConfig = await getSupabaseSiteConfig();
+  } catch (error) {
+    console.error("[seo] product page site config lookup failed; using safe SEO defaults:", error);
+  }
+
+  const html = buildProductDetailHtml(product, siteConfig, request);
+  send(response, 200, html, "text/html; charset=utf-8");
 };
 
 const reportStartupEnvWarnings = () => {
@@ -4158,6 +4348,11 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
+    if (requestUrl.pathname === "/detail" && request.method === "GET") {
+      await sendProductDetailPage(request, response, requestUrl);
+      return;
+    }
+
     if (requestUrl.pathname.startsWith("/api/")) {
       const handled = await handleAdminApi(request, response, requestUrl);
       if (handled) {
@@ -4173,7 +4368,7 @@ const server = http.createServer(async (request, response) => {
     const redirectTarget = redirectMap[requestUrl.pathname];
 
     if (redirectTarget) {
-      response.writeHead(302, getSecurityHeaders({ Location: redirectTarget }));
+      response.writeHead(301, getSecurityHeaders({ Location: `${redirectTarget}${requestUrl.search}` }));
       response.end();
       return;
     }

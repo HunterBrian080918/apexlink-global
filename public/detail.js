@@ -254,8 +254,8 @@ const applyProductSeo = (product, brandName, seoDefaults = {}) => {
   let canonicalBaseUrl = "https://avelixlink.com";
   try {
     const parsedCanonicalBase = new URL(String(seoDefaults.canonicalBaseUrl || canonicalBaseUrl).trim());
-    if (["http:", "https:"].includes(parsedCanonicalBase.protocol)) {
-      canonicalBaseUrl = `${parsedCanonicalBase.origin}${parsedCanonicalBase.pathname.replace(/\/+$/, "")}`;
+    if (parsedCanonicalBase.hostname.toLowerCase() === "avelixlink.com") {
+      canonicalBaseUrl = "https://avelixlink.com";
     }
   } catch (error) {
     canonicalBaseUrl = "https://avelixlink.com";

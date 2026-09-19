@@ -72,8 +72,8 @@
   const normalizeCanonicalBaseUrl = (value) => {
     try {
       const parsed = new URL(String(value || "https://avelixlink.com").trim());
-      if (!["http:", "https:"].includes(parsed.protocol)) return "https://avelixlink.com";
-      return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+      if (parsed.hostname.toLowerCase() !== "avelixlink.com") return "https://avelixlink.com";
+      return "https://avelixlink.com";
     } catch (error) {
       return "https://avelixlink.com";
     }
@@ -297,7 +297,7 @@
           "@context": "https://schema.org",
           "@type": "Organization",
           name: brandName,
-          url: `${window.location.origin}/`,
+          url: `${canonicalBaseUrl}/`,
           logo: normalizeLogoSrc(brand.logoImage),
           contactPoint: contact.email
             ? [

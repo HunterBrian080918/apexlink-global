@@ -8,6 +8,7 @@
     "start": "node server.js",
     "dev": "node server.js",
     "check": "node scripts/check-syntax.js",
+    "test:seo": "node scripts/test-seo.js",
     "cleanup:production": "node scripts/cleanup-production-data.js",
     "migrate:admin-auth": "node scripts/migrate-admin-auth-to-supabase.js"
   },
