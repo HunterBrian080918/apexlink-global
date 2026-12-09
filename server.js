@@ -1048,6 +1048,56 @@ const getProductKeywordContent = (product) =>
     .filter((value, index, values) => values.indexOf(value) === index)
     .join(", ");
 
+const getPublicProductImageUrl = (value, baseUrl = primarySeoOrigin) => {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(raw, baseUrl + "/");
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
+};
+
+const getPublicProductImageForMarkup = (value, baseUrl = primarySeoOrigin) => {
+  const url = getPublicProductImageUrl(value, baseUrl);
+  if (!url) return "";
+  const parsed = new URL(url);
+  return parsed.origin === new URL(baseUrl).origin && !parsed.pathname.startsWith("//") ? parsed.pathname + parsed.search + parsed.hash : url;
+};
+
+const buildProductCatalogHtml = (template, products) => {
+  const cards = products.filter(isPublishedProductForSitemap).filter((product) => product.id && product.name).map((product) => {
+    const href = escapeXml(getProductDetailPath(product));
+    const name = escapeXml(product.name);
+    const image = getPublicProductImageForMarkup(product.image);
+    const description = escapeXml(product.description || product.detailDescription);
+    const price = Number(product.b2c?.retailPrice || 0);
+    const picture = image ? `<a class="product-card-media is-contain" href="${href}"><img src="${escapeXml(image)}" alt="${name}" loading="lazy" decoding="async"></a>` : "";
+    return `<article class="product-card">${picture}
+      <div class="product-card-copy">
+        <p class="product-category">${escapeXml(product.category)}</p>
+        <h3><a class="product-card-title-link" href="${href}">${name}</a></h3>
+        ${description ? `<p class="product-description">${description}</p>` : ""}
+      </div>
+      ${Number.isFinite(price) && price > 0 ? `<div class="product-card-footer"><div class="product-meta product-card-price-row"><strong class="product-price">$${price.toFixed(2)}</strong></div></div>` : ""}
+    </article>`;
+  }).join("\n");
+  return template.replace(/(<div class="product-grid" id="product-grid">)(<\/div>)/, (_, open, close) => open + cards + close);
+};
+
+const sendProductCatalogPage = async (request, response) => {
+  const template = fs.readFileSync(path.join(publicRoot, "products.html"), "utf8");
+  let html = template;
+  try {
+    html = buildProductCatalogHtml(template, await listSupabaseProducts());
+  } catch (error) {
+    // Preserve the existing client-rendered catalog if the first data request fails.
+    console.error("[seo] catalog rendering failed:", error);
+  }
+  send(response, 200, html, "text/html; charset=utf-8");
+};
+
 const buildProductDetailHtml = (product, siteConfig, request) => {
   const template = fs.readFileSync(path.join(publicRoot, "detail.html"), "utf8");
   const seo = siteConfig?.website?.seo || {};
@@ -1057,15 +1107,19 @@ const buildProductDetailHtml = (product, siteConfig, request) => {
   const seoTitle = getProductSeoTitle(product, brandName);
   const seoDescription = getProductSeoDescription(product, brandName);
   const seoKeywords = getProductKeywordContent(product);
-  const rawImage = String(product?.image || seo.ogImage || "").trim();
-  let imageUrl = "";
-  if (rawImage) {
-    try {
-      imageUrl = new URL(rawImage, `${canonicalBaseUrl}/`).toString();
-    } catch (error) {
-      imageUrl = "";
-    }
-  }
+  const imageUrl = getPublicProductImageUrl(product.image, canonicalBaseUrl);
+  const socialImageUrl = imageUrl || getPublicProductImageUrl(seo.ogImage, canonicalBaseUrl);
+  const detailImage = getPublicProductImageForMarkup(product.image, canonicalBaseUrl);
+  const visibleDescription = String(product.detailDescription || product.description || seoDescription).trim();
+  const detail = `<section class="detail-hero-block"><div class="detail-hero-layout">
+    <div class="detail-image-wrap">${detailImage ? `<img src="${escapeXml(detailImage)}" alt="${escapeXml(product.name)}" fetchpriority="high">` : ""}</div>
+    <div class="detail-copy">
+      ${product.category ? `<span class="detail-badge">${escapeXml(product.category)}</span>` : ""}
+      <h1>${escapeXml(product.name)}</h1>
+      <p>${escapeXml(visibleDescription)}</p>
+      <a class="detail-purchase-link" href="/products">Browse all products</a>
+    </div>
+  </div></section>`;
 
   const productSchema = JSON.stringify({
     "@context": "https://schema.org",
@@ -1082,22 +1136,22 @@ const buildProductDetailHtml = (product, siteConfig, request) => {
   }).replace(/</g, "\\u003c");
 
   let html = template
-    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeXml(seoTitle)}</title>`)
+    .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapeXml(seoTitle)}</title>`)
     .replace(
       /<meta\s+name="description"[\s\S]*?>/i,
-      `<meta name="description" content="${escapeXml(seoDescription)}">`
+      () => `<meta name="description" content="${escapeXml(seoDescription)}">`
     )
     .replace(
       /<meta\s+name="keywords"[\s\S]*?>/i,
-      `<meta name="keywords" content="${escapeXml(seoKeywords)}">`
+      () => `<meta name="keywords" content="${escapeXml(seoKeywords)}">`
     )
     .replace(
       /<link\s+rel="canonical"[^>]*>/i,
-      `<link rel="canonical" href="${escapeXml(canonicalUrl)}">`
+      () => `<link rel="canonical" href="${escapeXml(canonicalUrl)}">`
     )
     .replace(
       /<script\s+type="application\/ld\+json"\s+id="product-schema"><\/script>/i,
-      `<script type="application/ld+json" id="product-schema">${productSchema}</script>`
+      () => `<script type="application/ld+json" id="product-schema">${productSchema}</script>`
     );
 
   const socialTags = [
@@ -1106,14 +1160,14 @@ const buildProductDetailHtml = (product, siteConfig, request) => {
     `<meta property="og:description" content="${escapeXml(seoDescription)}">`,
     `<meta property="og:url" content="${escapeXml(canonicalUrl)}">`,
     '<meta property="og:type" content="product">',
-    imageUrl ? `<meta property="og:image" content="${escapeXml(imageUrl)}">` : "",
+    socialImageUrl ? `<meta property="og:image" content="${escapeXml(socialImageUrl)}">` : "",
   ].filter(Boolean).join("\n  ");
 
   html = html.replace(
     /(<link\s+rel="canonical"[^>]*>)/i,
-    `$1\n  ${socialTags}`
+    (_, canonicalTag) => `${canonicalTag}\n  ${socialTags}`
   );
-  return html;
+  return html.replace(/(<div class="container" id="product-detail">)(<\/div>)/, (_, open, close) => open + detail + close);
 };
 
 const sendProductDetailPage = async (request, response, requestUrl) => {
@@ -4348,7 +4402,12 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
-    if (requestUrl.pathname === "/detail" && request.method === "GET") {
+    if (requestUrl.pathname === "/products" && ["GET", "HEAD"].includes(request.method)) {
+      await sendProductCatalogPage(request, response);
+      return;
+    }
+
+    if (requestUrl.pathname === "/detail" && ["GET", "HEAD"].includes(request.method)) {
       await sendProductDetailPage(request, response, requestUrl);
       return;
     }

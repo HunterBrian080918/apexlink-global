@@ -12,6 +12,8 @@ const productRow = {
   name: "SEO Test Product",
   category: "Workspace Accessories",
   image_url: "/assets/brand/avelixlink-mark.png",
+  description: "Everyday wrist support & desk comfort.",
+  detail_description: "A raised profile for <desk use> & support.",
   status: "active",
   seo_title: "SEO Test Product | AvelixLink",
   meta_description: "A server-rendered product description for crawler verification.",
@@ -24,6 +26,8 @@ const productRow = {
   created_at: "2026-09-01T00:00:00.000Z",
   updated_at: "2026-09-18T00:00:00.000Z",
 };
+
+const draftProduct = { ...productRow, id: "not-yet-live", slug: "not-yet-live", name: "Hidden draft fixture", status: "draft" };
 
 const listen = (server) =>
   new Promise((resolve, reject) => {
@@ -65,7 +69,7 @@ const mockSupabase = http.createServer((request, response) => {
 
   if (table === "products") {
     const productFilter = requestUrl.searchParams.get("id") || "";
-    payload = productFilter && !productFilter.includes(productId) ? [] : [productRow];
+    payload = [productRow, draftProduct].filter((row) => !productFilter || productFilter.includes(row.id));
   } else if (table === "website_settings") {
     payload = [{
       id: 1,
@@ -127,6 +131,14 @@ const mockSupabase = http.createServer((request, response) => {
     assert.match(sitemapBody, new RegExp(`https://avelixlink\\.com/detail\\?id=${productId}`));
     assert.doesNotMatch(sitemapBody, /onrender\.com|localhost|127\.0\.0\.1/i);
 
+    assert.doesNotMatch(sitemapBody, /not-yet-live/);
+    const catalog = await fetch(`${origin}/products`);
+    assert.strictEqual(catalog.status, 200);
+    const catalogBody = await catalog.text();
+    assert.match(catalogBody, new RegExp(`<a class="product-card-title-link" href="/detail\\?id=${productId}">SEO Test Product</a>`));
+    assert.match(catalogBody, /Everyday wrist support &amp; desk comfort\./);
+    assert.doesNotMatch(catalogBody, /Hidden draft fixture|not-yet-live/);
+
     const product = await fetch(`${origin}/detail?id=${productId}`);
     assert.strictEqual(product.status, 200);
     const productBody = await product.text();
@@ -134,6 +146,16 @@ const mockSupabase = http.createServer((request, response) => {
     assert.match(productBody, new RegExp(`<link rel="canonical" href="https://avelixlink\\.com/detail\\?id=${productId}">`, "i"));
     assert.match(productBody, /<meta name="robots" content="index,follow">/i);
     assert.match(productBody, new RegExp(`<meta property="og:url" content="https://avelixlink\\.com/detail\\?id=${productId}">`, "i"));
+
+    assert.match(productBody, /<h1>SEO Test Product<\/h1>/);
+    assert.match(productBody, /A raised profile for &lt;desk use&gt; &amp; support\./);
+    assert.match(productBody, /<img src="\/assets\/brand\/avelixlink-mark\.png" alt="SEO Test Product"/);
+    const draft = await fetch(`${origin}/detail?id=${draftProduct.id}`);
+    assert.strictEqual(draft.status, 404);
+    assert.strictEqual(draft.headers.get("x-robots-tag"), "noindex");
+    const headMissing = await fetch(`${origin}/detail?id=missing-product`, { method: "HEAD" });
+    assert.strictEqual(headMissing.status, 404);
+    assert.strictEqual(await headMissing.text(), "");
 
     const missingProduct = await fetch(`${origin}/detail?id=missing-product`);
     assert.strictEqual(missingProduct.status, 404);
